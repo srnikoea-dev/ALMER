@@ -16,11 +16,63 @@ import java.net.URL
 data class Surah(val no: Int, val nama: String, val ayat: List<String>)
 
 class Murojaah(private val a: MainActivity) {
-    private val paket get() = File(a.filesDir, "juz30.json")
+    private fun paket(j: Int) = File(a.filesDir, "juz$j.json")
     private val font get() = File(a.filesDir, "quran.ttf")
     private var nomor = 0
     private var skor = 0
     private var jumlah = 5
+    private var pemutar: android.media.MediaPlayer? = null
+
+    private fun berkas(no: Int, ayat: Int) = File(a.filesDir, "%03d%03d.mp3".format(no, ayat))
+    private fun alamat(no: Int, ayat: Int) =
+        "https://everyayah.com/data/Alafasy_64kbps/%03d%03d.mp3".format(no, ayat)
+
+    fun diam() { pemutar?.release(); pemutar = null }
+
+    private fun putar(no: Int, ayat: Int) {
+        diam()
+        val gagal = { android.widget.Toast.makeText(a, "Audio gagal. Cek internet.", android.widget.Toast.LENGTH_LONG).show() }
+        runCatching {
+            pemutar = android.media.MediaPlayer().apply {
+                val f = berkas(no, ayat)
+                setDataSource(if (f.exists()) f.path else alamat(no, ayat))
+                setOnPreparedListener { it.start() }
+                setOnErrorListener { _, _, _ -> gagal(); true }
+                prepareAsync()
+            }
+        }.onFailure { gagal() }
+    }
+
+    fun unduhAudio() {
+        val daftar = dipilih().flatMap { s -> s.ayat.indices.map { s.no to it + 1 } }
+        val tunggu = AlertDialog.Builder(a).setMessage("Mengunduh ${daftar.size} audio...").setCancelable(false).show()
+        Thread {
+            val hasil = runCatching {
+                daftar.forEachIndexed { i, (no, ayat) ->
+                    val f = berkas(no, ayat)
+                    if (!f.exists()) f.writeBytes(ambil(alamat(no, ayat)))
+                    a.runOnUiThread { tunggu.setMessage("Mengunduh audio ${i + 1}/${daftar.size}") }
+                }
+            }
+            a.runOnUiThread {
+                tunggu.dismiss()
+                a.pesan(hasil.fold({ "Audio tersimpan." }, { "Gagal: ${it.message}" }))
+            }
+        }.start()
+    }
+
+    private fun dengar(judul: String, s: Surah, i: Int) {
+        val lain = semua().flatMap { it.ayat }.distinct().filter { it != s.ayat[i] }
+        val jenis = (0..2).random()
+        val suara = s.no to i + 1
+        if (jenis == 0 && i < s.ayat.lastIndex)
+            ganda(judul, "Dengarkan, lalu pilih lanjutannya", "", s.ayat[i + 1],
+                lain.filter { it != s.ayat[i + 1] }.shuffled().take(2), suara)
+        else if (jenis == 1)
+            ganda(judul, "Dengarkan. Surah apakah ini?", "", s.nama,
+                semua().map { it.nama }.filter { it != s.nama }.shuffled().take(2), suara)
+        else ganda(judul, "Ayat mana yang kamu dengar?", "", s.ayat[i], lain.shuffled().take(2), suara)
+    }
 
     private val bawaan = listOf(
         Surah(108, "Al-Kautsar", listOf("إِنَّا أَعْطَيْنَاكَ الْكَوْثَرَ", "فَصَلِّ لِرَبِّكَ وَانْحَرْ", "إِنَّ شَانِئَكَ هُوَ الْأَبْتَرُ")),
@@ -28,20 +80,23 @@ class Murojaah(private val a: MainActivity) {
         Surah(114, "An-Nas", listOf("قُلْ أَعُوذُ بِرَبِّ النَّاسِ", "مَلِكِ النَّاسِ", "إِلَٰهِ النَّاسِ", "مِن شَرِّ الْوَسْوَاسِ الْخَنَّاسِ", "الَّذِي يُوَسْوِسُ فِي صُدُورِ النَّاسِ", "مِنَ الْجِنَّةِ وَالنَّاسِ"))
     )
 
+    private fun baca(f: File): List<Surah> = runCatching {
+        val d = JSONObject(f.readText()).getJSONObject("data").getJSONArray("ayahs")
+        (0 until d.length()).map { d.getJSONObject(it) }
+            .groupBy { it.getJSONObject("surah").getInt("number") }
+            .map { (no, list) ->
+                Surah(no, list[0].getJSONObject("surah").getString("englishName"), list.map { o ->
+                    val t = o.getString("text").replace("\uFEFF", "").trim()
+                    // ayat pertama dari sumber diawali basmalah (4 kata)
+                    if (o.getInt("numberInSurah") == 1) t.split(" ").drop(4).joinToString(" ") else t
+                })
+            }
+    }.getOrDefault(emptyList())
+
     private fun semua(): List<Surah> {
-        if (!paket.exists()) return bawaan
-        return runCatching {
-            val d = JSONObject(paket.readText()).getJSONObject("data").getJSONArray("ayahs")
-            (0 until d.length()).map { d.getJSONObject(it) }
-                .groupBy { it.getJSONObject("surah").getInt("number") }
-                .map { (no, list) ->
-                    Surah(no, list[0].getJSONObject("surah").getString("englishName"), list.map { o ->
-                        val t = o.getString("text").replace("\uFEFF", "").trim()
-                        // ayat pertama dari sumber diawali basmalah (4 kata)
-                        if (o.getInt("numberInSurah") == 1) t.split(" ").drop(4).joinToString(" ") else t
-                    })
-                }
-        }.getOrDefault(bawaan)
+        val unduhan = listOf(28, 29, 30).filter { paket(it).exists() }.flatMap { baca(paket(it)) }
+        // surah bawaan tetap ada bila Juz 30 belum diunduh
+        return (unduhan + bawaan).distinctBy { it.no }.sortedBy { it.no }
     }
 
     private fun dipilih(): List<Surah> {
@@ -72,20 +127,20 @@ class Murojaah(private val a: MainActivity) {
         } finally { c.disconnect() }
     }
 
-    fun unduh() {
-        val tunggu = AlertDialog.Builder(a).setMessage("Mengunduh Juz 30...").setCancelable(false).show()
+    fun unduh(juz: Int) {
+        val tunggu = AlertDialog.Builder(a).setMessage("Mengunduh Juz $juz...").setCancelable(false).show()
         Thread {
             val hasil = runCatching {
-                val isi = ambil("https://api.alquran.cloud/v1/juz/30/quran-uthmani")
+                val isi = ambil("https://api.alquran.cloud/v1/juz/$juz/quran-uthmani")
                 val n = JSONObject(String(isi)).getJSONObject("data").getJSONArray("ayahs").length()
-                check(n == 564) { "Data tidak lengkap ($n ayat)" }
-                paket.writeBytes(isi)
+                check(n == mapOf(28 to 137, 29 to 431, 30 to 564)[juz]) { "Data tidak lengkap ($n ayat)" }
+                paket(juz).writeBytes(isi)
                 runCatching { font.writeBytes(ambil("https://raw.githubusercontent.com/google/fonts/main/ofl/amiriquran/AmiriQuran-Regular.ttf")) }.isSuccess
             }
             a.runOnUiThread {
                 tunggu.dismiss()
                 a.pesan(hasil.fold(
-                    { "Juz 30 tersimpan." + if (it) "" else " Font gagal diunduh, memakai font HP." },
+                    { "Juz $juz tersimpan. Pilih surahnya di menu Pilih surah hafalan." + if (it) "" else " Font gagal diunduh, memakai font HP." },
                     { "Gagal mengunduh: ${it.message}" }))
             }
         }.start()
@@ -96,7 +151,8 @@ class Murojaah(private val a: MainActivity) {
             setColor(Color.parseColor(warna)); cornerRadius = 32f; setStroke(4, Color.parseColor("#1B6B4A"))
         }
         t.setTextColor(Color.parseColor("#143D2B"))
-        t.typeface = runCatching { Typeface.createFromFile(font) }.getOrDefault(Typeface.SERIF)
+        t.typeface = if (t.text.toString() == "…" || t.text.any { it in '\u0600'..'\u06FF' })
+            runCatching { Typeface.createFromFile(font) }.getOrDefault(Typeface.SERIF) else jakarta(a, 700)
         t.textDirection = View.TEXT_DIRECTION_RTL
         t.setPadding(32, 32, 32, 32)
         t.setLineSpacing(0f, 1.3f)
@@ -104,12 +160,12 @@ class Murojaah(private val a: MainActivity) {
     }
 
     private fun LinearLayout.arab(s: String) = TextView(a).also {
-        it.text = s; it.textSize = 30f; it.gravity = android.view.Gravity.CENTER
+        it.text = s; it.textSize = 34f; it.gravity = android.view.Gravity.CENTER
         addView(it, LinearLayout.LayoutParams(-1, -2)); kartu(it, "#FBF6E9")
     }
 
     private fun LinearLayout.pilihan(s: String, aksi: (TextView) -> Unit) =
-        arab(s).also { t -> t.textSize = 26f; kartu(t, "#E8F3EC"); t.setOnClickListener { aksi(t) } }
+        arab(s).also { t -> t.textSize = 30f; kartu(t, "#E8F3EC"); t.setOnClickListener { aksi(t) } }
 
     fun mulai() { nomor = 0; skor = 0; soal() }
 
@@ -120,6 +176,7 @@ class Murojaah(private val a: MainActivity) {
         val judul = "Murojaah ${nomor + 1}/$jumlah"
         val kata = s.ayat[i].split(" ").filter { it.isNotBlank() }
         val semuaKata = dipilih().flatMap { it.ayat }.flatMap { it.split(" ") }.distinct()
+        if (nomor == 1 || nomor == 3) return dengar(judul, s, i)
         when ((0..4).random()) {
             0 -> if (i == s.ayat.lastIndex) soal() else {
                 val salah = semua().flatMap { it.ayat }.distinct()
@@ -142,10 +199,15 @@ class Murojaah(private val a: MainActivity) {
         }
     }
 
-    private fun ganda(judul: String, tanya: String, ayat: String, benar: String, salah: List<String>) = with(a) {
+    private fun ganda(judul: String, tanya: String, ayat: String, benar: String, salah: List<String>,
+                      suara: Pair<Int, Int>? = null) = with(a) {
         val k = layar(judul)
         k.teks(tanya, 18f)
-        k.arab(ayat)
+        if (suara == null) k.arab(ayat)
+        else {
+            k.tombol("🔊 Putar ulang") { putar(suara.first, suara.second) }
+            putar(suara.first, suara.second)
+        }
         (salah + benar).shuffled().forEach { p -> k.pilihan(p) { hasil(p == benar, benar) } }
     }
 
@@ -172,11 +234,12 @@ class Murojaah(private val a: MainActivity) {
     }
 
     private fun hasil(betul: Boolean, kunci: String) {
+        diam()
         if (betul) skor++
         AlertDialog.Builder(a).setCancelable(false)
             .setTitle(if (betul) "Masya Allah, benar!" else "Ayo diingat lagi")
             .setMessage(if (betul) "" else kunci)
-            .setPositiveButton("Lanjut") { _, _ -> nomor++; soal() }.show()
+            .setPositiveButton("Lanjut") { _, _ -> nomor++; soal() }.tampilBesar()
     }
 
     private fun selesai() {
