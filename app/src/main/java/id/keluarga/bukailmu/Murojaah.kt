@@ -20,7 +20,8 @@ class Murojaah(private val a: MainActivity) {
     private val font get() = File(a.filesDir, "quran.ttf")
     private var nomor = 0
     private var skor = 0
-    private var jumlah = 5
+    private val jumlah get() = a.data.getInt("jmlM", 5)
+    private val perlu get() = (jumlah * 4 + 4) / 5
     private var pemutar: android.media.MediaPlayer? = null
 
     private fun berkas(no: Int, ayat: Int) = File(a.filesDir, "%03d%03d.mp3".format(no, ayat))
@@ -160,17 +161,17 @@ class Murojaah(private val a: MainActivity) {
     }
 
     private fun LinearLayout.arab(s: String) = TextView(a).also {
-        it.text = s; it.textSize = 34f; it.gravity = android.view.Gravity.CENTER
+        it.text = s; it.textSize = 48f; it.gravity = android.view.Gravity.CENTER
         addView(it, LinearLayout.LayoutParams(-1, -2)); kartu(it, "#FBF6E9")
     }
 
     private fun LinearLayout.pilihan(s: String, aksi: (TextView) -> Unit) =
-        arab(s).also { t -> t.textSize = 30f; kartu(t, "#E8F3EC"); t.setOnClickListener { aksi(t) } }
+        arab(s).also { t -> t.textSize = if (s.any { it in '\u0600'..'\u06FF' }) 40f else 28f; kartu(t, "#E8F3EC"); t.setOnClickListener { aksi(t) } }
 
     fun mulai() { nomor = 0; skor = 0; soal() }
 
     private fun soal() {
-        if (nomor == jumlah) return selesai()
+        if (nomor >= jumlah) return selesai()
         val s = dipilih().random()
         val i = s.ayat.indices.random()
         val judul = "Murojaah ${nomor + 1}/$jumlah"
@@ -243,9 +244,9 @@ class Murojaah(private val a: MainActivity) {
     }
 
     private fun selesai() {
-        if (skor >= 4) a.lulus("lulusM")
+        if (skor >= perlu) a.lulus("lulusM")
         else {
-            val pesan = "Benar $skor dari $jumlah. Perlu 4."
+            val pesan = "Benar $skor dari $jumlah. Perlu $perlu."
             with(a) {
             val k = layar(pesan)
             k.tombol("Ulangi") { this@Murojaah.mulai() }

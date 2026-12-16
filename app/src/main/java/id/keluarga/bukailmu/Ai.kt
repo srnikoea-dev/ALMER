@@ -20,7 +20,7 @@ fun tanyaAi(key: String, model: String, perintah: String): String {
             .openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"; c.doOutput = true
-            c.connectTimeout = 20000; c.readTimeout = 90000
+            c.connectTimeout = 20000; c.readTimeout = 180000
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("x-goog-api-key", key)
             val bagian = JSONArray().put(JSONObject().put("text", perintah))

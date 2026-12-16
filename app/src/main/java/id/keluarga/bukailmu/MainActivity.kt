@@ -122,20 +122,32 @@ class MainActivity : Activity() {
         }
     }
 
+    private val mapel = listOf("Matematika", "Bahasa Indonesia", "PJOK", "Bahasa Inggris",
+        "Informatika", "IPAS", "PAI", "SBdP", "PKn")
+
     internal fun beranda() {
         antrean.clear(); sibuk = false; jedaOrtu = 0
         data.edit().remove("izin").apply()
-        val k = layar("Buka dengan Ilmu\nSelesaikan keduanya untuk bermain")
+        val poin = data.getInt("poin", 0)
+        val total = data.getInt("total", 0)
+        val k = layar("Buka dengan Ilmu")
+        k.teks("Poin: " + "⭐".repeat(poin) + "☆".repeat(5 - poin) + "  $poin/5", 30f)
+        k.teks("Total $total poin. Bonus 60 menit dalam ${100 - total % 100} poin lagi.", 18f)
+        val gratis = data.getInt("gratis", 0)
+        if (gratis > 0) k.tombol("🎁 Pakai bonus 60 menit ($gratis)") {
+            data.edit().putInt("gratis", gratis - 1).apply(); buka(60)
+        }
         fun tanda(n: String) = if (data.getBoolean(n, false)) " ✓" else ""
         k.tombol("📖 Murojaah Al-Qur’an" + tanda("lulusM")) {
             if (!data.getBoolean("lulusM", false)) { sibuk = true; murojaah.mulai() }
         }
         k.tombol("✏️ Soal Pelajaran" + tanda("lulusS")) { if (!data.getBoolean("lulusS", false)) mulai() }
+        val stok = bank().size
+        k.teks(if (stok < jumlahSoal()) "⚠️ Stok soal habis. Minta orang tua update soal." else "Stok soal: $stok", 18f)
+        k.tombol("🔄 Update soal") { mintaPin { update() } }
         val materi = data.getString("materi", "")!!
         if (materi.isNotBlank()) k.tombol("Baca materi") {
-            val m = layar("Materi")
-            m.teks(materi, 18f)
-            m.tombol("Kembali") { beranda() }
+            val m = layar("Materi"); m.teks(materi, 20f); m.tombol("Kembali") { beranda() }
         }
         k.tombol("Panggilan darurat") {
             runCatching { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))) }
@@ -143,15 +155,68 @@ class MainActivity : Activity() {
         k.tombol("Menu orang tua") { mintaPin() }
     }
 
+    private fun jumlahSoal() = data.getInt("jmlS", 5)
+
+    /** Format baris: mapel|pertanyaan|benar|salah|salah */
+    private fun bank(): List<String> {
+        data.getString("bank", null)?.let { return it.lines().filter { b -> b.isNotBlank() } }
+        val awal = assets.open("soal.txt").bufferedReader().readLines().filter { it.isNotBlank() }.map { "Umum|$it" }
+        simpanBank(awal)
+        return awal
+    }
+
+    private fun simpanBank(b: List<String>) = data.edit().putString("bank", b.joinToString("\n")).apply()
+
+    private fun tambahSoal(baru: List<String>): Int {
+        val sudah = data.getStringSet("sudah", emptySet())!!
+        val lama = bank()
+        val ada = lama.map { it.split("|")[1].lowercase() }.toSet()
+        val masuk = baru.distinctBy { it.split("|")[1].lowercase() }
+            .filter { val t = it.split("|")[1].lowercase(); t !in ada && t !in sudah }
+        simpanBank(lama + masuk)
+        return masuk.size
+    }
+
+    private fun terjawab(tanya: String) {
+        val sudah = data.getStringSet("sudah", emptySet())!! + tanya.substringAfter("\n").lowercase()
+        data.edit().putStringSet("sudah", sudah).apply()
+        simpanBank(bank().filter { it.split("|")[1] != tanya.substringAfter("\n") })
+    }
+
     private fun mulai() {
-        val bawaan = assets.open("soal.txt").bufferedReader().readLines()
-        val dariAi = data.getString("soalAi", "")!!.lines().filter { it.isNotBlank() }
-        val pelajaran = (if (dariAi.size >= 5) dariAi else dariAi + bawaan)
-            .map { it.split("|") }.filter { it.size == 4 }
-            .map { Soal(it[0], it[1], it.drop(1)) }.shuffled().take(5)
-        antrean = pelajaran.toMutableList()
+        val stok = bank()
+        if (stok.size < jumlahSoal()) return pesan("Stok soal habis. Minta orang tua menekan Update soal.")
+        antrean = stok.shuffled().take(jumlahSoal()).map {
+            val x = it.split("|")
+            Soal("${x[0]}\n${x[1]}", x[2], x.drop(2))
+        }.toMutableList()
         nomor = 0; skor = 0
         tampil()
+    }
+
+    private fun update() {
+        sibuk = true
+        val key = data.getString("geminiKey", "")!!
+        if (key.isEmpty()) return menuAi()
+        val model = data.getString("geminiModel", "gemini-3.5-flash-lite")!!
+        val perintah = "Buat soal pilihan ganda untuk anak SD kelas 3 dan 4 di Indonesia. " +
+            "Tepat 10 soal untuk setiap pelajaran berikut: ${mapel.joinToString()}. " +
+            "Satu soal per baris, format persis: pelajaran|pertanyaan|jawaban benar|salah|salah. " +
+            "Tanpa nomor, tanpa markdown, tanpa teks lain. Variasikan topik. Kode acak: ${System.currentTimeMillis()}."
+        val tunggu = AlertDialog.Builder(this).setMessage("Membuat soal baru, mohon tunggu...").setCancelable(false).show()
+        Thread {
+            val hasil = runCatching { tanyaAi(key, model, perintah) }
+            runOnUiThread {
+                tunggu.dismiss()
+                hasil.onSuccess { jawab ->
+                    val soal = jawab.lines().map { b -> b.split("|").map { it.trim() } }
+                        .filter { x -> x.size == 5 && x.all { it.isNotEmpty() } && x[0] in mapel && x.drop(2).distinct().size == 3 }
+                        .map { it.joinToString("|") }
+                    val n = tambahSoal(soal)
+                    beranda(); pesan("$n soal baru ditambahkan.")
+                }.onFailure { beranda(); pesan("Gagal: ${it.message}") }
+            }
+        }.start()
     }
 
     private fun tampil() {
@@ -162,7 +227,7 @@ class MainActivity : Activity() {
         s.pilihan.shuffled().forEach { p ->
             k.tombol(p) {
                 val betul = p == s.benar
-                if (betul) skor++
+                if (betul) { skor++; terjawab(s.tanya) }
                 AlertDialog.Builder(this).setCancelable(false)
                     .setTitle(if (betul) "Benar, hebat!" else "Belum tepat")
                     .setMessage(if (betul) "" else "Jawaban yang benar:\n${s.benar}")
@@ -172,10 +237,12 @@ class MainActivity : Activity() {
     }
 
     private fun selesai() {
-        if (skor >= 4) lulus("lulusS")
+        val perlu = (antrean.size * 4 + 4) / 5
+        val jumlah = antrean.size
+        if (skor >= perlu) lulus("lulusS")
         else {
             antrean.clear()
-            val k = layar("Benar $skor dari 5. Perlu 4. Ayo coba lagi!")
+            val k = layar("Benar $skor dari $jumlah. Perlu $perlu. Ayo coba lagi!")
             k.tombol("Ulangi") { mulai() }
             k.tombol("Kembali") { beranda() }
         }
@@ -183,8 +250,18 @@ class MainActivity : Activity() {
 
     fun lulus(nama: String) {
         data.edit().putBoolean(nama, true).apply()
-        if (data.getBoolean("lulusM", false) && data.getBoolean("lulusS", false)) buka(data.getInt("menit", 30))
-        else { beranda(); pesan("Lulus! Tinggal satu tantangan lagi.") }
+        if (!(data.getBoolean("lulusM", false) && data.getBoolean("lulusS", false))) {
+            beranda(); pesan("Lulus! Selesaikan satu tantangan lagi untuk dapat 1 poin.")
+            return
+        }
+        val total = data.getInt("total", 0) + 1
+        val poin = data.getInt("poin", 0) + 1
+        val bonus = total % 100 == 0
+        data.edit().remove("lulusM").remove("lulusS").putInt("total", total).putInt("poin", poin % 5)
+            .putInt("gratis", data.getInt("gratis", 0) + if (bonus) 1 else 0).apply()
+        if (poin >= 5) buka(data.getInt("menit", 30)) else beranda()
+        pesan((if (poin >= 5) "5 poin terkumpul, HP terbuka!" else "Kamu dapat 1 poin!") +
+            if (bonus) "\n🎁 100 poin! Kamu dapat bonus 60 menit." else "")
     }
 
     private fun buka(menit: Int) {
@@ -202,11 +279,12 @@ class MainActivity : Activity() {
         k.tombol("Menu orang tua") { mintaPin() }
     }
 
-    private fun mintaPin() {
+    private fun mintaPin(lanjut: () -> Unit = { menu() }) {
+        sibuk = true
         val k = layar("Menu orang tua")
         val pin = inputPin(k)
         k.tombol("Masuk") {
-            if (pin.text.toString() == data.getString("pin", null)) menu() else pin.error = "PIN salah"
+            if (pin.text.toString() == data.getString("pin", null)) lanjut() else pin.error = "PIN salah"
         }
         k.tombol("Lupa PIN") { lupaPin() }
         k.tombol("Kembali") { onResume(); if (data.getLong("sampai", 0) <= System.currentTimeMillis()) beranda() }
@@ -215,9 +293,18 @@ class MainActivity : Activity() {
     private fun menu() {
         val k = layar("Pengaturan")
         k.tombol("Atur izin penutup layar") { aktifkan() }
-        listOf(15, 30, 60).forEach { m ->
-            k.tombol("Buka $m menit & jadikan durasi bermain") { data.edit().putInt("menit", m).apply(); buka(m) }
+        fun pilih(label: String, kunci: String, awal: Int, opsi: List<Int>, satuan: String) {
+            k.tombol("$label: ${data.getInt(kunci, awal)} $satuan") {
+                AlertDialog.Builder(this).setTitle(label)
+                    .setItems(opsi.map { "$it $satuan" }.toTypedArray()) { _, i ->
+                        data.edit().putInt(kunci, opsi[i]).apply(); menu()
+                    }.show()
+            }
         }
+        pilih("Durasi buka layar", "menit", 30, listOf(15, 30, 60, 120), "menit")
+        pilih("Soal murojaah", "jmlM", 5, listOf(3, 5, 10, 15), "soal")
+        pilih("Soal pelajaran", "jmlS", 5, listOf(3, 5, 10, 15), "soal")
+        k.tombol("Buka sekarang (tanpa tantangan)") { buka(data.getInt("menit", 30)) }
         k.tombol("Buat soal & materi (Gemini)") { menuAi() }
         listOf(30, 29, 28).forEach { j -> k.tombol("⬇️ Unduh Juz $j") { murojaah.unduh(j) } }
         k.tombol("Pilih surah hafalan") { murojaah.pilihSurah() }
@@ -300,7 +387,8 @@ class MainActivity : Activity() {
         k.teks(materi, 16f)
         soal.forEach { val x = it.split("|"); k.teks("${x[0]}\nKunci: ${x[1]}\nLain: ${x[2]}, ${x[3]}", 16f) }
         k.tombol("Simpan & pakai") {
-            data.edit().putString("soalAi", soal.joinToString("\n")).putString("materi", materi).apply()
+            tambahSoal(soal.map { b -> "Tambahan|" + b.split("|").joinToString("|") { it.trim() } })
+            data.edit().putString("materi", materi).apply()
             menu()
         }
         k.tombol("Buang") { menuAi() }
