@@ -11,37 +11,37 @@ import android.widget.*
 data class Soal(val tanya: String, val benar: String, val pilihan: List<String>)
 
 class MainActivity : Activity() {
-    private val data by lazy { getSharedPreferences("data", MODE_PRIVATE) }
+    val data by lazy { getSharedPreferences("data", MODE_PRIVATE) }
     private val kunci by lazy { Kunci(this) }
     private var antrean = mutableListOf<Soal>()
     private var nomor = 0
     private var skor = 0
     private var dilepas = false
 
-    private val surah = mapOf(
-        "Al-Ikhlas" to listOf("قُلْ هُوَ اللَّهُ أَحَدٌ", "اللَّهُ الصَّمَدُ", "لَمْ يَلِدْ وَلَمْ يُولَدْ", "وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ"),
-        "Al-Kautsar" to listOf("إِنَّا أَعْطَيْنَاكَ الْكَوْثَرَ", "فَصَلِّ لِرَبِّكَ وَانْحَرْ", "إِنَّ شَانِئَكَ هُوَ الْأَبْتَرُ"),
-        "An-Nas" to listOf("قُلْ أَعُوذُ بِرَبِّ النَّاسِ", "مَلِكِ النَّاسِ", "إِلَٰهِ النَّاسِ", "مِن شَرِّ الْوَسْوَاسِ الْخَنَّاسِ", "الَّذِي يُوَسْوِسُ فِي صُدُورِ النَّاسِ", "مِنَ الْجِنَّةِ وَالنَّاسِ")
-    )
+    private val murojaah by lazy { Murojaah(this) }
+    private var sibuk = false
+    private var jedaOrtu = 0L
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); jedaOrtu = 0 }
 
     override fun onCreate(b: Bundle?) { super.onCreate(b); kunci.pasang() }
 
     override fun onResume() {
         super.onResume()
-        if (dilepas) return
+        if (dilepas || System.currentTimeMillis() < jedaOrtu) return
         val sampai = data.getLong("sampai", 0)
         if (data.getString("pin", null) == null) buatPin()
         else if (sampai > System.currentTimeMillis()) bebas(sampai)
         else {
             if (kunci.pemilik) startLockTask()
-            if (antrean.isEmpty()) beranda()
+            if (antrean.isEmpty() && !sibuk) beranda()
         }
     }
 
     @Deprecated("Tombol kembali dimatikan")
     override fun onBackPressed() {}
 
-    private fun layar(judul: String): LinearLayout {
+    internal fun layar(judul: String): LinearLayout {
         val kolom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(48, 96, 48, 96)
         }
@@ -50,11 +50,11 @@ class MainActivity : Activity() {
         return kolom
     }
 
-    private fun LinearLayout.teks(s: String, ukuran: Float) = addView(TextView(context).apply {
+    internal fun LinearLayout.teks(s: String, ukuran: Float) = addView(TextView(context).apply {
         text = s; textSize = ukuran; gravity = Gravity.CENTER; setPadding(0, 16, 0, 32)
     })
 
-    private fun LinearLayout.tombol(s: String, aksi: () -> Unit) = addView(Button(context).apply {
+    internal fun LinearLayout.tombol(s: String, aksi: () -> Unit) = addView(Button(context).apply {
         text = s; textSize = 20f; isAllCaps = false; setOnClickListener { aksi() }
     })
 
@@ -80,10 +80,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun beranda() {
-        antrean.clear()
-        val k = layar("Buka dengan Ilmu\nSelesaikan tantangan untuk bermain")
-        k.tombol("Mulai") { mulai() }
+    internal fun beranda() {
+        antrean.clear(); sibuk = false; jedaOrtu = 0
+        val k = layar("Buka dengan Ilmu\nSelesaikan keduanya untuk bermain")
+        fun tanda(n: String) = if (data.getBoolean(n, false)) " ✓" else ""
+        k.tombol("📖 Murojaah Al-Qur’an" + tanda("lulusM")) {
+            if (!data.getBoolean("lulusM", false)) { sibuk = true; murojaah.mulai() }
+        }
+        k.tombol("✏️ Soal Pelajaran" + tanda("lulusS")) { if (!data.getBoolean("lulusS", false)) mulai() }
         val materi = data.getString("materi", "")!!
         if (materi.isNotBlank()) k.tombol("Baca materi") {
             val m = layar("Materi")
@@ -97,19 +101,12 @@ class MainActivity : Activity() {
     }
 
     private fun mulai() {
-        // 3 soal sambung ayat + 5 soal pelajaran
-        val ayat = surah.flatMap { (nama, a) ->
-            (0 until a.size - 1).map { i ->
-                val salah = a.filterIndexed { j, _ -> j != i && j != i + 1 }.shuffled().take(2)
-                Soal("Surah $nama. Lanjutkan ayat ini:\n\n${a[i]}", a[i + 1], salah + a[i + 1])
-            }
-        }.shuffled().take(3)
         val bawaan = assets.open("soal.txt").bufferedReader().readLines()
         val dariAi = data.getString("soalAi", "")!!.lines().filter { it.isNotBlank() }
         val pelajaran = (if (dariAi.size >= 5) dariAi else dariAi + bawaan)
             .map { it.split("|") }.filter { it.size == 4 }
             .map { Soal(it[0], it[1], it.drop(1)) }.shuffled().take(5)
-        antrean = (ayat + pelajaran).toMutableList()
+        antrean = pelajaran.toMutableList()
         nomor = 0; skor = 0
         tampil()
     }
@@ -132,17 +129,24 @@ class MainActivity : Activity() {
     }
 
     private fun selesai() {
-        if (skor >= 6) buka(data.getInt("menit", 30))
+        if (skor >= 4) lulus("lulusS")
         else {
             antrean.clear()
-            val k = layar("Benar $skor dari 8. Perlu 6. Ayo coba lagi!")
+            val k = layar("Benar $skor dari 5. Perlu 4. Ayo coba lagi!")
             k.tombol("Ulangi") { mulai() }
             k.tombol("Kembali") { beranda() }
         }
     }
 
+    fun lulus(nama: String) {
+        data.edit().putBoolean(nama, true).apply()
+        if (data.getBoolean("lulusM", false) && data.getBoolean("lulusS", false)) buka(data.getInt("menit", 30))
+        else { beranda(); pesan("Lulus! Tinggal satu tantangan lagi.") }
+    }
+
     private fun buka(menit: Int) {
-        antrean.clear()
+        antrean.clear(); sibuk = false
+        data.edit().remove("lulusM").remove("lulusS").apply()
         val sampai = System.currentTimeMillis() + menit * 60_000L
         data.edit().putLong("sampai", sampai).apply()
         bebas(sampai)
@@ -184,7 +188,9 @@ class MainActivity : Activity() {
         listOf(15, 30, 60).forEach { m ->
             k.tombol("Buka $m menit & jadikan durasi bermain") { data.edit().putInt("menit", m).apply(); buka(m) }
         }
-        k.tombol("Buat soal & materi (AI)") { menuAi() }
+        k.tombol("Buat soal & materi (Gemini)") { menuAi() }
+        k.tombol("Unduh paket Al-Qur’an (Juz 30)") { murojaah.unduh() }
+        k.tombol("Pilih surah hafalan") { murojaah.pilihSurah() }
         k.tombol("Lepas kunci & izinkan uninstall") {
             AlertDialog.Builder(this).setMessage("Yakin melepas Device Owner?")
                 .setPositiveButton("Ya") { _, _ ->
@@ -213,16 +219,25 @@ class MainActivity : Activity() {
 
     private fun menuAi() {
         val k = layar("Buat soal & materi")
-        val url = k.isian("URL API", data.getString("url", "https://api.anthropic.com/v1/chat/completions")!!)
-        val model = k.isian("Nama model", data.getString("model", "claude-haiku-5-5")!!)
-        val key = k.isian("API key", data.getString("key", "")!!, true)
+        val model = k.isian("Nama model", data.getString("geminiModel", "gemini-3.8-flash")!!)
+        val key = k.isian("API key Gemini", data.getString("geminiKey", "")!!, true)
+        k.tombol("Ambil API key di AI Studio") {
+            jedaOrtu = System.currentTimeMillis() + 5 * 60_000
+            runCatching { stopLockTask() }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))) }
+                .onFailure { pesan("Tidak ada browser di HP ini.") }
+        }
+        k.tombol("Tempel API key") {
+            getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                ?.getItemAt(0)?.text?.let { key.setText(it.trim()) }
+        }
         val kelas = k.isian("Kelas", "3")
         val topik = k.isian("Pelajaran dan topik", "Matematika: perkalian")
         k.tombol("Buat 10 soal") {
-            val u = url.text.toString().trim()
+            val u = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
             val m = model.text.toString().trim()
             val rahasia = key.text.toString().trim()
-            data.edit().putString("url", u).putString("model", m).putString("key", rahasia).apply()
+            data.edit().putString("geminiModel", m).putString("geminiKey", rahasia).apply()
             val perintah = "Untuk anak SD kelas ${kelas.text} di Indonesia, topik ${topik.text}. " +
                 "Tulis materi singkat (maksimal 120 kata), lalu 10 soal pilihan ganda, satu soal per baris " +
                 "dengan format persis: pertanyaan|jawaban benar|salah|salah. " +
@@ -239,7 +254,7 @@ class MainActivity : Activity() {
         k.tombol("Kembali") { menu() }
     }
 
-    private fun pesan(s: String) {
+    internal fun pesan(s: String) {
         AlertDialog.Builder(this).setMessage(s).setPositiveButton("OK", null).show()
     }
 

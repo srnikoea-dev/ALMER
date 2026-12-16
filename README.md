@@ -22,8 +22,12 @@ APK dari GitHub ditandatangani kunci yang bisa berbeda tiap build. Pilih
 Edit `app/src/main/assets/soal.txt`, format: `pertanyaan|benar|salah|salah`.
 
 ## Soal AI
-Menu orang tua > Buat soal & materi (AI). Isi URL, model, dan API key.
+Menu orang tua > Buat soal & materi (AI). Ketuk "Ambil API key di AI Studio", salin key, lalu "Tempel API key".
 
 ## Lupa PIN
 Menu orang tua > Lupa PIN > masukkan kode pemulihan. Tanpa PIN dan kode: reset pabrik lewat
 recovery mode (semua data di HP terhapus).
+
+## Murojaah
+Menu orang tua > Unduh paket Al-Qur'an, lalu Pilih surah hafalan.
+Teks: alquran.cloud. Font: Amiri Quran.
